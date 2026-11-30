@@ -9,6 +9,14 @@ TOKEN="$(greyhound -s | jq -r '.access_token')"
 
 Use this instead of regular user tokens when internal scopes are required.
 
+Under nono, `greyhound -s` returns a placeholder; the proxy injects the real
+token for `*.retail-operations-test.zalan.do` and `*.retail-operations.zalan.do`
+(it replaces any `Authorization` header there, including a ztoken). Production
+requests other than GET/HEAD/OPTIONS ask me in the terminal, once per request;
+a 403 `{"error":"Forbidden"}` from the proxy means I declined. JVM HTTP clients
+need a proxy `Authenticator` (`https.proxyUser`/`https.proxyPassword` are set),
+otherwise the proxy answers 407.
+
 When user tokens are required you can use `ztoken --help`
 
 ## POM live DB (read replica)
