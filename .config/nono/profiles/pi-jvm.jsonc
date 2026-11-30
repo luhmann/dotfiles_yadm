@@ -152,6 +152,11 @@
         ]
       },
       "api.linear.app",
+      // `linear issue attach`: Linear hands out signed PUT URLs for this bucket (no credential needed).
+      {
+        "domain": "storage.googleapis.com",
+        "endpoints": [{ "method": "PUT", "path": "/linear-uploads-europe-west1/**" }]
+      },
       // Google Chat webhooks (PR review / cluster access posts): posting only.
       {
         "domain": "chat.googleapis.com",
@@ -164,7 +169,7 @@
       "plugins-artifacts.gradle.org"
     ],
     "credentials": [
-      "zllm", "github", "github_git", "brave", "exa", "jira", "linear", "dash0", "databricks",
+      "zllm", "github", "github_git", "brave", "exa", "jira", "linear", "linear_uploads", "dash0", "databricks",
       "zalando_nexus", "zalando_gradle", "greyhound_test", "greyhound_prod"
     ],
     // Each route puts a phantom into env_var (plus <NAME>_BASE_URL for the local proxy); the proxy swaps it for the
@@ -279,6 +284,15 @@
         "inject_header": "Authorization",
         "credential_format": "{}",
         "env_var": "LINEAR_API_KEY"
+      },
+      // Attachment and image downloads; private, so they need the API key too.
+      "linear_uploads": {
+        "upstream": "https://uploads.linear.app",
+        "credential_key": "cmd://linear",
+        "inject_mode": "header",
+        "inject_header": "Authorization",
+        "credential_format": "{}",
+        "env_var": "LINEAR_UPLOADS_KEY"
       },
       "brave": {
         "upstream": "https://api.search.brave.com",
@@ -416,6 +430,8 @@
       "NPM_CONFIG_USERCONFIG": "$HOME/.config/nono/npm/npmrc",
       // Host ~/.cache isn't visible (zinit, starship, uv, pre-commit caches live there).
       "XDG_CACHE_HOME": "$HOME/.cache-nono",
+      // kagi ignores XDG_CACHE_HOME and fails on the hidden host ~/.cache/kagi-cli.
+      "KAGI_CACHE_DIR": "$HOME/.cache-nono/kagi-cli",
       "JITI_FS_CACHE": "false",
 
       // Docker/Testcontainers against the sandbox-only Colima VM.
