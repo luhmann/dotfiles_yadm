@@ -1,8 +1,7 @@
 #!/bin/sh
 # nono pi-jvm before-hook (runs on the host, outside the sandbox).
-# Mints ztoken + Greyhound service token into a per-session dir the sandbox can only read, and starts
-# nono-token-renewer to keep them fresh for up to 10 h. The sandbox never sees the refresh token or the
-# Greyhound credentials; the ztoken/greyhound stand-ins read from NONO_TOKEN_DIR.
+# Mints a ztoken into a per-session dir the sandbox can only read, and starts nono-token-renewer to keep it
+# fresh for up to 10 h. The sandbox never sees the refresh token; the ztoken stand-in reads from NONO_TOKEN_DIR.
 # The token root is mode 0311 (enter, not list): a session can reach only the dir it was told about.
 set -eu
 root="$HOME/.local/state/nono-tokens"

@@ -1,6 +1,6 @@
 // pi-jvm: nono profile for running pi on Zalando JVM/Node projects (started via the `npj` alias).
 // Principle: real secrets stay on the host. The proxy injects them; the sandbox only sees phantom tokens,
-// short-lived session tokens (ztoken/Greyhound via the session hooks) or nothing.
+// a short-lived ztoken (via the session hooks) or nothing.
 {
   // pi-dev-signing: dedicated ssh-agent socket for commit signing (yadm alternate per machine).
   // Not the 1Password agent, which would expose every SSH key incl. GitHub auth.
@@ -165,7 +165,7 @@
     ],
     "credentials": [
       "zllm", "github", "github_git", "brave", "exa", "jira", "linear", "dash0", "databricks",
-      "zalando_nexus", "zalando_gradle"
+      "zalando_nexus", "zalando_gradle", "greyhound_test", "greyhound_prod"
     ],
     // Each route puts a phantom into env_var (plus <NAME>_BASE_URL for the local proxy); the proxy swaps it for the
     // real credential from credential_key. Tools reach a route either via its base URL (route picked by name) or
@@ -232,6 +232,37 @@
         "inject_header": "Authorization",
         "credential_format": "Bearer {}",
         "env_var": "ZLLM_TOKEN"
+      },
+      // Greyhound service token (thunder-administration) for our services, injected by the proxy: the sandbox only
+      // has placeholders (`greyhound -s` shim, GREYHOUND_*_TOKEN). Routes replace Authorization on every matching
+      // request, so a ztoken sent to these hosts is swapped for the service token too (intended: no personal
+      // identity needed there). Wildcards match subdomains only, so test never matches production.
+      // Test: everything goes through.
+      "greyhound_test": {
+        "upstream": "https://*.retail-operations-test.zalan.do",
+        "credential_key": "cmd://greyhound",
+        "inject_mode": "header",
+        "inject_header": "Authorization",
+        "credential_format": "Bearer {}",
+        "env_var": "GREYHOUND_TOKEN"
+      },
+      // Production: reads go through; every other method (also POST searches) asks in the terminal, once per
+      // request (credential routes never cache answers). Declined requests are never sent.
+      "greyhound_prod": {
+        "upstream": "https://*.retail-operations.zalan.do",
+        "credential_key": "cmd://greyhound",
+        "inject_mode": "header",
+        "inject_header": "Authorization",
+        "credential_format": "Bearer {}",
+        "env_var": "GREYHOUND_PROD_TOKEN",
+        "endpoint_policy": {
+          "default": { "decision": "approve" },
+          "allow": [
+            { "method": "GET", "path": "/**" },
+            { "method": "HEAD", "path": "/**" },
+            { "method": "OPTIONS", "path": "/**" }
+          ]
+        }
       },
       "jira": {
         "upstream": "https://jira.zalando.net",
@@ -437,6 +468,12 @@
     "databricks": {
       "command": ["/Users/fldietrich/.config/nono/bin/databricks-token"],
       "timeout_secs": 30, "cache_ttl_secs": 900, "stdin": "null", "output": "text"
+    },
+    // 4 h service token; the script refreshes below 1 h left. 180 s covers an AWS SSO browser login. `&` as for
+    // ztoken: nono reads the pipe only after the command exits and the token is ~3 KB.
+    "greyhound": {
+      "command": ["/bin/sh", "-c", "/Users/fldietrich/.config/nono/bin/greyhound-token &"],
+      "timeout_secs": 180, "cache_ttl_secs": 1800, "stdin": "null", "output": "text"
     }
   },
   // Mediated commands: the agent calls them through a nono shim; each runs in its own sandbox with grants the agent
@@ -585,12 +622,12 @@
     }
   },
   "workdir": { "access": "readwrite" },
-  // Run on the host ($NONO_CONFIG = ~/.config/nono, expanded by nono). "before" mints ztoken + Greyhound service
-  // token into a per-session dir and starts a renewer for up to 10 h, so tools that call `ztoken`/`greyhound -s`
-  // (not just HTTP clients the proxy can serve) work without the refresh token or Greyhound credentials.
-  // The hook passes the dir as NONO_TOKEN_DIR. Stand-ins in $NONO_CONFIG/bin/shims (on PATH via npj and BASH_ENV)
-  // replace the real CLIs: `ztoken`, `greyhound -s` and docker-credential-pierone (registry login) read the
-  // current token from there and fail with the renewer's reason once it has stopped.
+  // Run on the host ($NONO_CONFIG = ~/.config/nono, expanded by nono). "before" mints a ztoken into a per-session
+  // dir and starts a renewer for up to 10 h, so tools that call `ztoken` (not just HTTP clients the proxy can
+  // serve) work without the refresh token. The hook passes the dir as NONO_TOKEN_DIR. Stand-ins in
+  // $NONO_CONFIG/bin/shims (on PATH via npj and BASH_ENV) replace the real CLIs: `ztoken` and
+  // docker-credential-pierone (registry login) read the current token from there and fail with the renewer's
+  // reason once it has stopped. `greyhound -s` only prints a placeholder; the greyhound routes inject the token.
   "session_hooks": {
     "before": { "script": "$NONO_CONFIG/bin/pi-jvm-session-before", "timeout_secs": 60 },
     "after": { "script": "$NONO_CONFIG/bin/pi-jvm-session-after", "timeout_secs": 10 }
