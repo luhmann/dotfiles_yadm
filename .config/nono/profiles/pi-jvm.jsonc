@@ -38,9 +38,7 @@
       "$HOME/Library/Caches",
       "$HOME/Library/Logs",
       "$HOME/.config/nobl9",
-      "$HOME/.config/sentry",
-      // zkubectl's writable state (token cache); its config in ~/.kube stays read-only.
-      "$HOME/Library/Application Support/zalando-kubectl"
+      "$HOME/.config/sentry"
     ],
     "read": [
       // Read-only so tool configs work but an agent can't plant config that runs on the host. Secret stores below it are denied explicitly (see deny).
@@ -55,7 +53,6 @@
       // Per-session ztoken/Greyhound tokens written by the before hook. Root dir is mode 0311, so a session can
       // open only its own subdir, not list others.
       "$HOME/.local/state/nono-tokens",
-      "$HOME/.kube",
       "$HOME/.hunk",
       "$HOME/Library/Application Support/com.superlogical.rex/RexServer",
       "$HOME/Library/Application Support/CleanShot/media"
@@ -99,9 +96,10 @@
       "/private/var/run/docker.sock",
       "/private/var/run/com.apple.launchd.*"
     ],
-    // nono's required deny_credentials group blocks both even when granted. This lifts only the deny;
-    // access stays read-only through the grants above (verified: zkubectl fails without it).
-    "bypass_protection": ["$HOME/.kube", "$HOME/.npmrc"]
+    // nono's required deny_credentials group blocks ~/.npmrc even when granted. This lifts only the deny;
+    // access stays read-only through the grant above. ~/.kube stays denied: only the zkubectl command
+    // sandbox (command_policies) reads it.
+    "bypass_protection": ["$HOME/.npmrc"]
   },
   "network": {
     "block": false,
@@ -439,6 +437,151 @@
     "databricks": {
       "command": ["/Users/fldietrich/.config/nono/bin/databricks-token"],
       "timeout_secs": 30, "cache_ttl_secs": 900, "stdin": "null", "output": "text"
+    }
+  },
+  // Mediated commands: the agent calls them through a nono shim; each runs in its own sandbox with grants the agent
+  // doesn't have, and its arguments are checked first (deny > approve > allow > default; "contains" = an exact
+  // whole argument anywhere in argv, no substrings).
+  "command_policies": {
+    "approval_backends": { "prompt": { "type": "terminal", "timeout_secs": 120 } },
+    "approval_defaults": { "backend": "prompt" },
+    "commands": {
+      // zkubectl with the Okta tokens (~/.kube/cache) and kubeconfig out of the agent's reach. Reads run freely;
+      // mutations ask, also on production, where privilege escalation can grant write access that the agent
+      // would share. Anything unlisted asks too (default). Plain kubectl has no credentials in the sandbox.
+      // Known gap: `get secret/<name>` (or `Secret`, `secrets.v1`) isn't caught by the secret approval; only
+      // test grants secrets without escalation.
+      // Okta login and privilege escalation (cluster-access) stay on the host.
+      "zkubectl": {
+        "executable": "/Users/fldietrich/.local/pipx/venvs/zalando-cli-bundle/bin/zkubectl",
+        "can_use": ["zkubectl"],
+        "from": {
+          "session": {
+            "sandbox": {
+              "fs_read": [
+                "$HOME/.local/pipx/venvs/zalando-cli-bundle",
+                "$HOME/.local/bin",
+                "/opt/homebrew",
+                "$HOME/Library/Application Support/zalando-kubectl",
+                // working directory: Python needs getcwd(), kubectl -f reads local manifests
+                "."
+              ],
+              "fs_read_file": ["$HOME/.kube/config"],
+              // kubelogin refreshes the Okta token here.
+              "fs_write": ["$HOME/.kube/cache"],
+              "unsafe_macos_seatbelt_rules": [
+                // zkubectl runs `zkubectl credentials` (kubectl exec plugin) and the kubectl/kubelogin it downloads.
+                "(allow process-exec (subpath \"/Users/fldietrich/.local/pipx/venvs/zalando-cli-bundle/bin\"))",
+                "(allow process-exec (subpath \"/Users/fldietrich/Library/Application Support/zalando-kubectl\"))",
+                // List $HOME itself (not its contents): Python path resolution.
+                "(allow file-read-data (literal \"/Users/fldietrich\"))",
+                // kubectl/kubelogin downloads are x86_64 and run under Rosetta.
+                "(allow file-read* (subpath \"/Library/Apple/usr/libexec/oah\") (subpath \"/usr/libexec/rosetta\"))",
+                "(allow mach-lookup (global-name \"com.apple.oahd\"))"
+              ],
+              "network": { "allow_domain": [
+                "kube-1.retail-operations.zalan.do",
+                "kube-1.retail-operations-test.zalan.do",
+                "kube-1.merchant-center-test.zalan.do",
+                "corporate.identity.zalando.com",
+                "identity.zalando.com"
+              ] }
+            },
+            "invocation_policy": {
+              "default": "approve",
+              "deny": [
+                { "argv": { "contains": ["login"] }, "reason": "browser login; run it on the host" },
+                { "argv": { "contains": ["logout"] }, "reason": "run it on the host" },
+                { "argv": { "contains": ["config"] }, "reason": "changes kubeconfig; run it on the host" },
+                { "argv": { "contains": ["configure"] }, "reason": "changes zkubectl config; run it on the host" },
+                { "argv": { "contains": ["cluster-access"] }, "reason": "privilege escalation; request it on the host" },
+                { "argv": { "contains": ["dashboard"] }, "reason": "opens a browser; run it on the host" },
+                { "argv": { "contains": ["opsview"] }, "reason": "opens a browser; run it on the host" },
+                { "argv": { "contains": ["tunnel"] }, "reason": "long-running tunnel; run it on the host" },
+                { "argv": { "contains": ["proxy"] }, "reason": "long-running API proxy; run it on the host" },
+                { "argv": { "contains": ["plugin"] }, "reason": "runs arbitrary kubectl plugins" }
+              ],
+              "approve": [
+                { "argv": { "contains": ["apply"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["create"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["replace"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["patch"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["edit"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["delete"] }, "reason": "deletes resources" },
+                { "argv": { "contains": ["set"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["label"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["annotate"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["scale"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["autoscale"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["expose"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["run"] }, "reason": "starts a pod" },
+                { "argv": { "contains": ["attach"] }, "reason": "attaches to a running container" },
+                { "argv": { "contains": ["cp"] }, "reason": "copies files into or out of a pod" },
+                { "argv": { "contains": ["debug"] }, "reason": "starts a debug container" },
+                { "argv": { "contains": ["drain"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["cordon"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["uncordon"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["taint"] }, "reason": "changes cluster state" },
+                { "argv": { "contains": ["certificate"] }, "reason": "approves or denies certificates" },
+                { "argv": { "contains": ["restart"] }, "reason": "restarts workloads" },
+                { "argv": { "contains": ["undo"] }, "reason": "rolls back a deployment" },
+                { "argv": { "contains": ["pause"] }, "reason": "pauses a rollout" },
+                { "argv": { "contains": ["resume"] }, "reason": "resumes a rollout" },
+                { "argv": { "contains": ["restart-pods"] }, "reason": "restarts pods" },
+                { "argv": { "contains": ["traffic"] }, "reason": "can switch stack traffic" },
+                { "argv": { "contains": ["exec"] }, "reason": "runs a command in a pod" },
+                { "argv": { "contains": ["port-forward"] }, "reason": "forwards a cluster port" },
+                { "argv": { "contains": ["secret"] }, "reason": "reads secret values" },
+                { "argv": { "contains": ["secrets"] }, "reason": "reads secret values" }
+              ],
+              "allow": [
+                { "argv": { "contains": ["get"] } }, { "argv": { "contains": ["describe"] } },
+                { "argv": { "contains": ["logs"] } }, { "argv": { "contains": ["logtail"] } },
+                { "argv": { "contains": ["top"] } }, { "argv": { "contains": ["explain"] } },
+                { "argv": { "contains": ["events"] } }, { "argv": { "contains": ["api-resources"] } },
+                { "argv": { "contains": ["api-versions"] } }, { "argv": { "contains": ["version"] } },
+                { "argv": { "contains": ["cluster-info"] } }, { "argv": { "contains": ["list"] } },
+                { "argv": { "contains": ["list-clusters"] } }, { "argv": { "contains": ["wait"] } },
+                { "argv": { "contains": ["rollout", "status"] } }, { "argv": { "contains": ["rollout", "history"] } },
+                { "argv": { "contains": ["auth", "can-i"] } },
+                { "argv": { "contains": ["--help"] } }, { "argv": { "contains": ["help"] } }
+              ]
+            }
+          },
+          // kubectl's exec credential plugin (`zkubectl credentials ...`), same sandbox.
+          "zkubectl": {
+            "sandbox": {
+              "fs_read": [
+                "$HOME/.local/pipx/venvs/zalando-cli-bundle",
+                "$HOME/.local/bin",
+                "/opt/homebrew",
+                "$HOME/Library/Application Support/zalando-kubectl",
+                "."
+              ],
+              "fs_read_file": ["$HOME/.kube/config"],
+              "fs_write": ["$HOME/.kube/cache"],
+              "unsafe_macos_seatbelt_rules": [
+                "(allow process-exec (subpath \"/Users/fldietrich/.local/pipx/venvs/zalando-cli-bundle/bin\"))",
+                "(allow process-exec (subpath \"/Users/fldietrich/Library/Application Support/zalando-kubectl\"))",
+                "(allow file-read-data (literal \"/Users/fldietrich\"))",
+                "(allow file-read* (subpath \"/Library/Apple/usr/libexec/oah\") (subpath \"/usr/libexec/rosetta\"))",
+                "(allow mach-lookup (global-name \"com.apple.oahd\"))"
+              ],
+              "network": { "allow_domain": [
+                "kube-1.retail-operations.zalan.do",
+                "kube-1.retail-operations-test.zalan.do",
+                "kube-1.merchant-center-test.zalan.do",
+                "corporate.identity.zalando.com",
+                "identity.zalando.com"
+              ] }
+            },
+            "invocation_policy": {
+              "default": "deny",
+              "allow": [{ "argv": { "prefix": ["credentials"] } }]
+            }
+          }
+        }
+      }
     }
   },
   "workdir": { "access": "readwrite" },
