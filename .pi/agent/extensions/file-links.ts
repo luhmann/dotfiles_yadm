@@ -237,8 +237,13 @@ export function linkifyPaths(text: string, options: LinkifyOptions): string {
 // --- hook -----------------------------------------------------------------------------------
 
 const fsExists = (path: string): PathKind | undefined => {
-	const stats = statSync(path, { throwIfNoEntry: false });
-	return stats ? (stats.isDirectory() ? "dir" : "file") : undefined;
+	try {
+		const stats = statSync(path, { throwIfNoEntry: false });
+		return stats ? (stats.isDirectory() ? "dir" : "file") : undefined;
+	} catch {
+		// EPERM/EACCES (e.g. paths hidden by the nono sandbox): leave that path unlinked, link the rest.
+		return undefined;
+	}
 };
 
 export default function (pi: ExtensionAPI) {
