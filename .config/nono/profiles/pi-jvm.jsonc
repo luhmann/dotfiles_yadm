@@ -371,7 +371,10 @@
     // approval_defaults picks which backend asks; "prompt" is just the name of the backend defined here.
     // Independent of --no-diagnostics (that only silences the end-of-session save prompt).
     "approval_backends": { "prompt": { "type": "terminal", "timeout_secs": 120 } },
-    "approval_defaults": { "backend": "prompt" }
+    "approval_defaults": { "backend": "prompt" },
+    // The per-session proxy CA defaults to 24 h and is never renewed, so longer sessions fail every intercepted
+    // TLS connection with "certificate has expired". Its key lives only in the proxy's memory.
+    "tls_intercept": { "ca_validity": "7d" }
   },
   "linux": { "af_unix_mediation": "pathname" },
   "environment": {
