@@ -1,8 +1,10 @@
 #!/bin/sh
 # Sandbox wrapper for zmon: zmon gets its token via the zign library, which reads the host token file
 # (denied here). A config with an explicit token skips zign, so pass one with the session ztoken.
-real=$(PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$(dirname "$0")" | paste -sd: -) command -v zmon) || {
-  echo "zmon (nono sandbox): real zmon not found on PATH" >&2; exit 127; }
+# Pinned binary: a PATH lookup finds mise's zmon stub in repos that pin another Python, and the stub hangs
+# under nono (purgatory cleanup gets EPERM).
+real="$HOME/.local/share/mise/installs/python/3.14.5/bin/zmon"
+[ -x "$real" ] || { echo "zmon (nono sandbox): $real not found (Python upgraded? update this shim)" >&2; exit 127; }
 token=$(ztoken) || exit 1
 url=$(sed -n 's/^url:[[:space:]]*//p' "$HOME/.zmon-cli.yaml" 2>/dev/null | head -1)
 cfg=$(mktemp "${TMPDIR:-/tmp}/zmon-cli.XXXXXX") || exit 1
